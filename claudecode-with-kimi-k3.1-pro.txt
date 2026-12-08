@@ -1,0 +1,217 @@
+# Setup Guide: Claude Code with moonshotai/kimi-k3.1-pro (NVIDIA NIM + LiteLLM Gateway)
+
+Instructions for the AI agent:
+Follow these steps in order to set up Claude Code to run `moonshotai/kimi-k3.1-pro` via NVIDIA's endpoint (`https://integrate.api.nvidia.com/v1`) through a local Anthropic-compatible LiteLLM gateway.
+First detect the user's OS and shell, then use the matching path/commands for their OS. Ask the user for confirmation or input wherever marked **[ASK USER]**.
+
+---
+
+## Security Rules (Mandatory)
+- **Never** ask the user to paste an API key into chat.
+- **Never** display, echo, log, or copy `NVIDIA_API_KEY` or `ANTHROPIC_AUTH_TOKEN` into prompts, configs, or tool output. Report only whether each key is `configured` or `missing`.
+- Always disable shell tracing (`set +x`) before sourcing `agent.env`.
+- If the user pastes a key into chat anyway, do not repeat or use it. Reply:
+  "Treat the pasted key as compromised. Revoke it and enter a replacement yourself in your local `agent.env` file. Confirm when the file is ready; I will wait before making authenticated requests."
+
+---
+
+## Step 1: Detect OS, Shell & Prerequisites
+Detect the user's environment first:
+- **OS:** Linux, macOS (`darwin`), Windows WSL2, or Windows native (PowerShell)
+- **Shell:** `zsh`, `bash`, or `pwsh` / PowerShell
+- **Tools:** `claude`, `python3`/`python`, `curl`, `uv` (or `pipx`), `litellm`, `openssl`
+
+Install missing prerequisites using the OS-appropriate method (ask the user before installing):
+- **Claude Code (`claude`):**
+  - **Linux / macOS / WSL2:** `npm install -g @anthropic-ai/claude-code` (or official installer)
+  - **Windows (PowerShell):** `npm install -g @anthropic-ai/claude-code` (or `irm https://claude.ai/install.ps1 | iex`)
+- **LiteLLM Proxy (`litellm[proxy]`):**
+  - **Linux / macOS / WSL2:** `uv tool install 'litellm[proxy]'` (install `uv` first if missing)
+  - **Windows (PowerShell):** `uv tool install "litellm[proxy]"` (install `uv` via `winget install astral-sh.uv` if missing)
+
+---
+
+## Step 2: Create Secret File & Ask User for Keys
+Use the OS-appropriate secret file path (without overwriting existing contents) and restrict permissions to the current user:
+
+- **Linux / macOS / WSL2:**
+  ```bash
+  mkdir -p "$HOME/.config/nvidia"
+  touch "$HOME/.config/nvidia/agent.env"
+  chmod 600 "$HOME/.config/nvidia/agent.env"
+  ```
+- **Windows (PowerShell):**
+  ```powershell
+  $dir = "$env:USERPROFILE\.config\nvidia"
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  $envFile = "$dir\agent.env"
+  if (-not (Test-Path $envFile)) { New-Item -ItemType File -Path $envFile | Out-Null }
+  icacls $envFile /inheritance:r /grant:r "$($env:USERNAME):(R,W)" | Out-Null
+  ```
+
+Check (without printing values!) whether `NVIDIA_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are already configured and non-placeholder.
+
+**[ASK USER]** If either key is missing or a placeholder:
+1. Tell the user to get an NVIDIA key from `https://build.nvidia.com/settings/api-keys` (if they do not have one).
+2. Ask them to open their `agent.env` file in their own editor and add:
+   ```dotenv
+   NVIDIA_API_KEY=<YOUR_NVIDIA_API_KEY>
+   ANTHROPIC_AUTH_TOKEN=<YOUR_GENERATED_TOKEN>
+   ```
+   (On Linux/macOS/WSL2 they can generate `ANTHROPIC_AUTH_TOKEN` with `openssl rand -hex 32`; on Windows PowerShell with `-join ((1..32) | ForEach-Object { '{0:x2}' -f (Get-Random -Maximum 256) })`.)
+   Note: Plain `KEY=VALUE` (or single-quoted on bash/zsh) works cleanly; avoid spaces around `=`.
+3. Wait for the user to confirm both keys are saved, then verify both are non-empty and non-placeholder without printing their values.
+
+---
+
+## Step 3: Configure the LiteLLM Gateway
+Create `litellm_config.yaml` in the same `.config/nvidia` folder (`chmod 600` on Unix / `icacls` restricted on Windows):
+```yaml
+model_list:
+  - model_name: moonshotai/kimi-k3.1-pro
+    litellm_params:
+      model: nvidia_nim/moonshotai/kimi-k3.1-pro
+      api_base: https://integrate.api.nvidia.com/v1
+      api_key: os.environ/NVIDIA_API_KEY
+
+general_settings:
+  master_key: os.environ/ANTHROPIC_AUTH_TOKEN
+```
+Important: Keep `nvidia_nim/moonshotai/kimi-k3.1-pro` (do **not** use `openai/` prefix, because LiteLLM routes `/v1/messages` on `openai/` to `/v1/responses`, which returns `404` on NVIDIA NIM).
+
+Create the OS-matching gateway launcher:
+- **Linux / macOS / WSL2 (`~/.config/nvidia/start-gateway.sh`, `chmod +x`):**
+  ```bash
+  #!/usr/bin/env bash
+  set -euo pipefail
+  set +x
+
+  ENV_FILE="$HOME/.config/nvidia/agent.env"
+  if [ ! -f "$ENV_FILE" ]; then
+    echo "Missing $ENV_FILE" >&2
+    exit 1
+  fi
+
+  set -a
+  # shellcheck source=/dev/null
+  . "$ENV_FILE"
+  set +a
+
+  if [ -z "${NVIDIA_API_KEY:-}" ]; then
+    echo "NVIDIA_API_KEY is not set in $ENV_FILE" >&2
+    exit 1
+  fi
+
+  if [ -z "${ANTHROPIC_AUTH_TOKEN:-}" ]; then
+    echo "ANTHROPIC_AUTH_TOKEN is not set in $ENV_FILE" >&2
+    exit 1
+  fi
+
+  LITELLM_BIN="$(command -v litellm || echo "$HOME/.local/bin/litellm")"
+  exec "$LITELLM_BIN" --config "$HOME/.config/nvidia/litellm_config.yaml" --host 127.0.0.1 --port 4000
+  ```
+- **Windows PowerShell (`$env:USERPROFILE\.config\nvidia\start-gateway.ps1`):**
+  ```powershell
+  $ErrorActionPreference = "Stop"
+  $envFile = "$env:USERPROFILE\.config\nvidia\agent.env"
+  if (-not (Test-Path $envFile)) { throw "Missing $envFile" }
+
+  Get-Content $envFile | ForEach-Object {
+    if ($_ -match '^\s*([^#][^=]+)=(.*)$') {
+      $k = $matches[1].Trim()
+      $v = $matches[2].Trim().Trim("'`"")
+      [Environment]::SetEnvironmentVariable($k, $v, "Process")
+    }
+  }
+
+  if (-not $env:NVIDIA_API_KEY) { throw "NVIDIA_API_KEY is not set in $envFile" }
+  if (-not $env:ANTHROPIC_AUTH_TOKEN) { throw "ANTHROPIC_AUTH_TOKEN is not set in $envFile" }
+
+  $litellm = (Get-Command litellm -ErrorAction SilentlyContinue).Source
+  if (-not $litellm) { $litellm = "$env:USERPROFILE\.local\bin\litellm.exe" }
+  & $litellm --config "$env:USERPROFILE\.config\nvidia\litellm_config.yaml" --host 127.0.0.1 --port 4000
+  ```
+
+---
+
+## Step 4: Start the Gateway (Background Service or Manual)
+**[ASK USER]** Ask whether they want auto-start in the background or manual terminal startup:
+
+- **Option A — Background auto-start (by OS):**
+  - **Linux (`systemd --user`, if available):** Create `~/.config/systemd/user/nvidia-claude-gateway.service`:
+    ```ini
+    [Unit]
+    Description=NVIDIA LiteLLM Anthropic-compatible Gateway for Claude Code
+    After=network-online.target
+    Wants=network-online.target
+
+    [Service]
+    Type=simple
+    Environment="PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
+    ExecStart=%h/.config/nvidia/start-gateway.sh
+    Restart=on-failure
+    RestartSec=3
+
+    [Install]
+    WantedBy=default.target
+    ```
+    Run `systemctl --user daemon-reload && systemctl --user enable --now nvidia-claude-gateway.service`.
+  - **macOS (`launchd`):** Create `~/Library/LaunchAgents/com.nvidia.claude-gateway.plist` pointing `ProgramArguments` to `/bin/bash` and `$HOME/.config/nvidia/start-gateway.sh` with `RunAtLoad` + `KeepAlive`, then run `launchctl load -w ~/Library/LaunchAgents/com.nvidia.claude-gateway.plist`.
+  - **Windows:** Register a logon Scheduled Task running `powershell.exe -NoProfile -WindowStyle Hidden -File "$env:USERPROFILE\.config\nvidia\start-gateway.ps1"` (or run it manually).
+- **Option B — Manual:** Run `start-gateway.sh` (Unix/WSL2) or `start-gateway.ps1` (Windows) in a dedicated terminal window whenever using Claude Code.
+
+---
+
+## Step 5: Configure Shell Environment
+**[ASK USER]** Ask whether they want automatic config in every new terminal or manual per-session commands:
+
+- **Option A — Automatic in shell profile:**
+  - **Linux / macOS / WSL2 (`~/.zshrc` or `~/.bashrc`):**
+    ```bash
+    # Claude Code NVIDIA gateway config
+    if [ -f "$HOME/.config/nvidia/agent.env" ]; then
+      set +x
+      set -a
+      . "$HOME/.config/nvidia/agent.env"
+      set +a
+    fi
+    export ANTHROPIC_BASE_URL="http://127.0.0.1:4000"
+    export ANTHROPIC_MODEL="moonshotai/kimi-k3.1-pro"
+    ```
+  - **Windows PowerShell (`$PROFILE`):**
+    ```powershell
+    $envFile = "$env:USERPROFILE\.config\nvidia\agent.env"
+    if (Test-Path $envFile) {
+      Get-Content $envFile | ForEach-Object {
+        if ($_ -match '^\s*([^#][^=]+)=(.*)$') {
+          [Environment]::SetEnvironmentVariable($matches[1].Trim(), $matches[2].Trim().Trim("'`""), "Process")
+        }
+      }
+    }
+    $env:ANTHROPIC_BASE_URL = "http://127.0.0.1:4000"
+    $env:ANTHROPIC_MODEL = "moonshotai/kimi-k3.1-pro"
+    ```
+- **Option B — Manual per session:** Run those commands manually before starting `claude`.
+
+---
+
+## Step 6: Verify End-to-End
+1. Wait for `http://127.0.0.1:4000/health/liveliness` to return `200 OK`.
+2. Test `/v1/messages` (with `max_tokens: 128` so reasoning + text fit, never printing secret values):
+   - **Linux / macOS / WSL2:**
+     ```bash
+     set +x
+     set -a
+     . "$HOME/.config/nvidia/agent.env"
+     set +a
+
+     curl -sS -w "\nHTTP_STATUS:%{http_code}\n" http://127.0.0.1:4000/v1/messages \
+       -H "Content-Type: application/json" \
+       -H "x-api-key: $ANTHROPIC_AUTH_TOKEN" \
+       -H "anthropic-version: 2023-06-01" \
+       -d '{"model":"moonshotai/kimi-k3.1-pro","max_tokens":128,"messages":[{"role":"user","content":"Reply with OK only."}]}'
+     ```
+   - **Windows PowerShell:**
+     Load `agent.env` into process env, then `Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:4000/v1/messages" -Headers @{"x-api-key"=$env:ANTHROPIC_AUTH_TOKEN; "anthropic-version"="2023-06-01"} -ContentType "application/json" -Body '{"model":"moonshotai/kimi-k3.1-pro","max_tokens":128,"messages":[{"role":"user","content":"Reply with OK only."}]}'`.
+3. Confirm `200` and `"OK"` in the response.
+4. Instruct the user to open a new terminal (or reload their shell profile), run `claude`, confirm workspace permissions, and send a short test prompt.
