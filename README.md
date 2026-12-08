@@ -18,7 +18,7 @@ Works on **Linux**, **macOS**, **Windows (WSL2)**, and **Windows (PowerShell)**.
 Open your AI coding agent (Antigravity, Cursor, Codex, Windsurf, Claude Code, etc.) in this folder and paste this prompt:
 
 ```text
-Read ./claudecode-with-kimi-k3.1-pro.txt and follow every step in order to set up Claude Code with moonshotai/kimi-k3.1-pro on my machine. Detect my OS and shell first, ask me for confirmation/input at each [ASK USER] step, never ask me to paste API keys into chat, and verify the local gateway returns HTTP 200 before finishing.
+fetch (https://raw.githubusercontent.com/dag-shell/setuping-claude-code-with-model-hosted-nvidia/refs/heads/main/claudecode-with-kimi-k3.1-pro.txt) and follow every step in order to set up Claude Code with moonshotai/kimi-k3.1-pro on my machine. Detect my OS and shell first, ask me for confirmation/input at each [ASK USER] step, never ask me to paste API keys into chat, and verify the local gateway returns HTTP 200 before finishing.
 ```
 
 *(If you saved `claudecode-with-kimi-k3.1-pro.txt` somewhere else, replace `./claudecode-with-kimi-k3.1-pro.txt` with the full path to the file.)*
